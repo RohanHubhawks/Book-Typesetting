@@ -969,8 +969,7 @@ This is the sample HTML : <!DOCTYPE html>
         return merged_html
 
 	
-def save_response(response):
-    html_pth = 'neww.html'
+def save_response(response, html_pth='neww.html'):
     with open(html_pth, 'w', encoding='utf-8') as file:
         file.write(response)
     return html_pth
@@ -1008,9 +1007,10 @@ def get_pdf_page_count(pdf_file):
         reader = PyPDF2.PdfReader(f)
         return len(reader.pages)
     
-def create_overlay_pdf(overlay_pdf, total_pages, starting_page_number, book_name, author_name, font_style, font_path, current_position):
-    c = canvas.Canvas(overlay_pdf, pagesize=A4)
-    width, height = 130 * mm, 197 * mm  # Correctly converting mm to points
+def create_overlay_pdf(overlay_pdf, total_pages, starting_page_number, book_name, author_name, font_style, font_path, current_position,
+                       page_width_mm=130, page_height_mm=197):
+    width, height = page_width_mm * mm, page_height_mm * mm  # Correctly converting mm to points
+    c = canvas.Canvas(overlay_pdf, pagesize=(width, height))
     custom_font_name = font_style
     pdfmetrics.registerFont(TTFont(custom_font_name, font_path))
 
@@ -1066,6 +1066,9 @@ def overlay_headers_footers(main_pdf, overlay_pdf, output_pdf):
 
             # Merge the overlay onto the main page
             main_page.merge_page(overlay_page)
+            # Chromium makes pages about 1pt larger than asked; use the exact
+            # book size from the overlay so the trim size is right for print.
+            main_page.mediabox = overlay_page.mediabox
 
             pdf_writer.add_page(main_page)
 
@@ -1111,3 +1114,140 @@ def modify_element(element, html_path):
                     file.write(content)
             
             
+
+# ---------------------------------------------------------------------------
+# Layout options (book size, paragraph indent, drop caps). These are applied to the HTML after the model writes it, so the
+# result does not depend on the model following the prompt.
+# ---------------------------------------------------------------------------
+
+MM_PER_INCH = 25.4
+
+# Trim sizes offered in the app, in millimetres (width, height).
+BOOK_SIZES = {
+    "130 x 197 mm (current default)": (130.0, 197.0),
+    "5 x 8 in": (5 * MM_PER_INCH, 8 * MM_PER_INCH),
+    "5.25 x 8 in": (5.25 * MM_PER_INCH, 8 * MM_PER_INCH),
+    "5.5 x 8.5 in": (5.5 * MM_PER_INCH, 8.5 * MM_PER_INCH),
+    "6 x 9 in": (6 * MM_PER_INCH, 9 * MM_PER_INCH),
+    "A5 (148 x 210 mm)": (148.0, 210.0),
+    "Custom": None,
+}
+
+LAYOUT_STYLE_ID = "layout-options"
+
+
+def to_mm(value, unit):
+    """Convert a length in 'mm' or 'in' to millimetres."""
+    return float(value) * MM_PER_INCH if unit == "in" else float(value)
+
+
+def find_font_file(font_style):
+    """Return the file in fonts/ for a font name, whatever its extension."""
+    for ext in (".ttf", ".TTF", ".otf", ".OTF"):
+        path = os.path.join("fonts", f"{font_style}{ext}")
+        if os.path.exists(path):
+            return path
+    return os.path.join("fonts", f"{font_style}.ttf")
+
+
+def _add_drop_cap(soup):
+    """Mark the chapter's first paragraph so CSS gives it a drop cap.
+
+    The drop cap itself is drawn with ::first-letter, which also takes an
+    opening quote mark along with the letter. Returns True if a paragraph was
+    marked.
+    """
+    body = soup.body or soup
+    heading = body.find(["h1", "h2"])
+    candidates = heading.find_all_next("p") if heading else body.find_all("p")
+    for para in candidates:
+        if para.get_text(strip=True):
+            para["class"] = para.get("class", []) + ["has-drop-cap"]
+            return True
+    return False
+
+
+def apply_layout_options(html_path, indent_em=1.0, drop_cap=False, drop_cap_lines=3,
+                         drop_cap_font=None, body_font=None):
+    """Add the chosen body font, paragraph indent and drop cap to a chapter's HTML file."""
+    from bs4 import BeautifulSoup
+
+    with open(html_path, "r", encoding="utf-8") as file:
+        soup = BeautifulSoup(file.read(), "html.parser")
+
+    drop_cap_added = _add_drop_cap(soup) if drop_cap else False
+
+    indent = f"{float(indent_em):g}em"
+    lines = int(drop_cap_lines)
+    css = ""
+    if body_font:
+        # The model's own @font-face can leave the path unquoted, which breaks
+        # for font names with spaces (e.g. "Hoefler TXT"), so declare it here.
+        css += f"""
+        @font-face {{
+            font-family: "{body_font}";
+            src: url("{find_font_file(body_font)}");
+        }}
+
+        body {{
+            font-family: "{body_font}", serif;
+        }}
+"""
+    css += f"""
+        /* Paragraph indent chosen in the app. A class rule written for a
+           specific paragraph (for example .no-indent) still wins. */
+        body p {{
+            text-indent: {indent};
+        }}
+"""
+    if drop_cap_added:
+        font_rule = ""
+        font_face = ""
+        if drop_cap_font:
+            font_face = f"""
+        @font-face {{
+            font-family: "DropCap {drop_cap_font}";
+            src: url("{find_font_file(drop_cap_font)}");
+        }}
+"""
+            font_rule = f'font-family: "DropCap {drop_cap_font}", serif;'
+        css += f"""{font_face}
+        p.has-drop-cap {{
+            text-indent: 0 !important;
+            display: flow-root; /* keep a short first paragraph clear of the drop cap */
+        }}
+
+        p.has-drop-cap::first-letter {{
+            -webkit-initial-letter: {lines};
+            initial-letter: {lines};
+            margin-right: 0.1em;
+            font-style: normal;
+            font-weight: normal;
+            {font_rule}
+        }}
+
+        /* Browsers without initial-letter (e.g. Firefox, when viewing the
+           exported HTML) get a floated large letter instead. */
+        @supports not ((initial-letter: 1) or (-webkit-initial-letter: 1)) {{
+            p.has-drop-cap::first-letter {{
+                float: left;
+                font-size: {lines * 1.25:g}em;
+                line-height: 0.85;
+                padding-top: 0.08em;
+            }}
+        }}
+"""
+
+    old = soup.find("style", id=LAYOUT_STYLE_ID)
+    if old is not None:
+        old.decompose()
+    style_tag = soup.new_tag("style", id=LAYOUT_STYLE_ID)
+    style_tag.string = css
+    if soup.head is not None:
+        soup.head.append(style_tag)
+    else:
+        soup.insert(0, style_tag)
+
+    with open(html_path, "w", encoding="utf-8") as file:
+        file.write(str(soup))
+    return drop_cap_added

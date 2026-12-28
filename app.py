@@ -3,6 +3,7 @@ import nest_asyncio
 from playwright.async_api import async_playwright
 import asyncio
 from main import get_response, save_response, get_pdf_page_count, create_overlay_pdf, overlay_headers_footers, modify_element
+from main import BOOK_SIZES, to_mm, apply_layout_options, find_font_file
 from concurrent.futures import ThreadPoolExecutor
 from reportlab.pdfgen import canvas
 import os
@@ -114,18 +115,17 @@ if st.session_state['authenticated'] and not st.session_state['reset_mode']:
     # Function to convert HTML to PDF with Playwright
     nest_asyncio.apply()
 
-    async def html_to_pdf_with_margins(html_file, output_pdf):
+    async def html_to_pdf_with_margins(html_file, output_pdf, page_width_mm=130, page_height_mm=197):
         async with async_playwright() as p:
             browser = await p.chromium.launch()
             page = await browser.new_page()
 
-            with open(html_file, 'r', encoding='utf-8') as file:
-                html_content = file.read()
-
-            await page.set_content(html_content, wait_until='networkidle')
+            # Open the file itself (not set_content) so that relative paths such
+            # as fonts/Garamond.ttf resolve and the chosen fonts are used.
+            await page.goto('file://' + os.path.abspath(html_file), wait_until='networkidle')
             page_size = {
-                'width': '130mm',
-                'height': '197mm'
+                'width': f'{page_width_mm:g}mm',
+                'height': f'{page_height_mm:g}mm'
             }
             pdf_options = {
                     'path': output_pdf,
@@ -211,8 +211,8 @@ if st.session_state['authenticated'] and not st.session_state['reset_mode']:
         'Adobe Jenson Pro', 'Arial', 'ArianaVioleta', 'BeckyTahlia', 'BemboStd',
         'Caslon', 'Conquest', 'Copenhagen', 'Courier', 'Garamond', 'Glorious',
         'Goudy', 'HappySwirly', 'Helvetica', 'Hoefler TXT', 'Konimasa',
-        'LucidaUnicodeCalligraphy', 'Mefikademo', 'Minion Pro', 'MorganChalk',
-        'Requiem Text', 'Sabon', 'SabonLTPro', 'ShadeBlue', 'SongstarFree',
+        'LucidaUnicodeCalligraphy', 'Mefikademo', 'MorganChalk',
+        'Sabon', 'SabonLTPro', 'ShadeBlue', 'SongstarFree',
         'Times-Roman', 'ToThePointRegular', 'WinterSong'
     ]
     
@@ -234,12 +234,36 @@ if st.session_state['authenticated'] and not st.session_state['reset_mode']:
 
     
     font_style = st.selectbox('Select Font Style:', fonts)
-    font_path = f"fonts/{font_style}.ttf"
+    font_path = find_font_file(font_style)  # some fonts are .otf
 
     First_page_no = st.number_input('Enter the First Page Number:', min_value=0, max_value=1000, step=1)
     options = ['Left', 'Right']
     first_page_position = st.selectbox('Select First Page Position:', options)
     language = st.selectbox('Select Language', ['English','Hindi'])
+
+    st.subheader("Page layout")
+    book_size = st.selectbox('Book Size:', list(BOOK_SIZES.keys()))
+    if BOOK_SIZES[book_size] is None:
+        size_unit = st.radio('Unit:', ['in', 'mm'], horizontal=True)
+        default_w, default_h = (6.0, 9.0) if size_unit == 'in' else (152.4, 228.6)
+        custom_w = st.number_input(f'Page width ({size_unit}):', min_value=0.1, value=default_w, step=0.1 if size_unit == 'in' else 1.0, key=f"custom_w_{size_unit}")
+        custom_h = st.number_input(f'Page height ({size_unit}):', min_value=0.1, value=default_h, step=0.1 if size_unit == 'in' else 1.0, key=f"custom_h_{size_unit}")
+        page_width_mm, page_height_mm = to_mm(custom_w, size_unit), to_mm(custom_h, size_unit)
+    else:
+        page_width_mm, page_height_mm = BOOK_SIZES[book_size]
+    if page_width_mm < 75 or page_height_mm < 100:
+        st.warning("This page size is very small, so headers and page numbers may crowd the text.")
+
+    paragraph_indent = st.number_input('Paragraph Indent (em):', min_value=0.0, max_value=10.0, value=1.0, step=0.25,
+        help="Indent of the first line of each paragraph. 1 em is the width of the font size; 0 means no indent.")
+
+    drop_cap = st.checkbox('Add a drop cap at the start of each chapter')
+    drop_cap_lines = 3
+    drop_cap_font = None
+    if drop_cap:
+        drop_cap_lines = st.number_input('Drop cap height (lines):', min_value=2, max_value=6, value=3, step=1)
+        drop_cap_font_choice = st.selectbox('Drop cap font:', ['Same as body text'] + fonts)
+        drop_cap_font = None if drop_cap_font_choice == 'Same as body text' else drop_cap_font_choice
     
     ele = []
     num_elements = st.number_input("Enter the number of different elements: ", min_value=0, max_value=10, step=1)
@@ -264,12 +288,15 @@ if st.session_state['authenticated'] and not st.session_state['reset_mode']:
         async def process_chapter(idx, chapter_text):
             # Get response asynchronously
             response = await get_response(chapter_text, font_size, line_height, language, font_style, font_path)
-            html_pth = save_response(response)
+            # One HTML file per chapter, so chapters processed at the same time
+            # don't overwrite each other.
+            html_pth = save_response(response, f'chapter_{idx+1}.html')
             modify_element(ele, html_pth)
+            apply_layout_options(html_pth, paragraph_indent, drop_cap, drop_cap_lines, drop_cap_font, font_style)
             word_count = get_word_count(html_pth)
     
             main_pdf = f'out_{idx+1}.pdf'
-            await html_to_pdf_with_margins(html_pth, main_pdf)
+            await html_to_pdf_with_margins(html_pth, main_pdf, page_width_mm, page_height_mm)
     
             return main_pdf, word_count
 
@@ -292,7 +319,8 @@ if st.session_state['authenticated'] and not st.session_state['reset_mode']:
     
             # Create overlay PDF and calculate current position
             current_position = create_overlay_pdf(
-                overlay_pdf, total_pages, current_page_number, book_name, author_name, font_style, font_path, current_position
+                overlay_pdf, total_pages, current_page_number, book_name, author_name, font_style, font_path, current_position,
+                page_width_mm, page_height_mm
             )
     
             final_pdf = f'final_{idx+1}.pdf'
