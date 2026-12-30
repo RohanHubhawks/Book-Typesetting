@@ -1168,8 +1168,15 @@ def _add_drop_cap(soup):
 
 
 def apply_layout_options(html_path, indent_em=1.0, drop_cap=False, drop_cap_lines=3,
-                         drop_cap_font=None, body_font=None):
-    """Add the chosen body font, paragraph indent and drop cap to a chapter's HTML file."""
+                         drop_cap_font=None, body_font=None, paragraph_spacing_em=None):
+    """Add the chosen body font, paragraph indent, space between paragraphs
+    and drop cap to a chapter's HTML file.
+
+    paragraph_spacing_em is the gap between one paragraph and the next. The
+    prompt has the model write fixed paragraph margins (0.2em above, 0.1em
+    below, which collapse to a 0.2em gap); this replaces them. None leaves the
+    model's margins as they are.
+    """
     from bs4 import BeautifulSoup
 
     with open(html_path, "r", encoding="utf-8") as file:
@@ -1198,6 +1205,14 @@ def apply_layout_options(html_path, indent_em=1.0, drop_cap=False, drop_cap_line
            specific paragraph (for example .no-indent) still wins. */
         body p {{
             text-indent: {indent};
+        }}
+"""
+    if paragraph_spacing_em is not None:
+        css += f"""
+        /* Space between paragraphs chosen in the app. */
+        body p {{
+            margin-top: 0;
+            margin-bottom: {float(paragraph_spacing_em):g}em;
         }}
 """
     if drop_cap_added:
