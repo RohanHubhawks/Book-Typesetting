@@ -256,6 +256,8 @@ if st.session_state['authenticated'] and not st.session_state['reset_mode']:
 
     paragraph_indent = st.number_input('Paragraph Indent (em):', min_value=0.0, max_value=10.0, value=1.0, step=0.25,
         help="Indent of the first line of each paragraph. 1 em is the width of the font size; 0 means no indent.")
+    paragraph_spacing = st.number_input('Space Between Paragraphs (em):', min_value=0.0, max_value=3.0, value=0.2, step=0.1,
+        help="Gap between one paragraph and the next. 1 em is the height of the font size. 0.2 is the gap the tool has used so far.")
 
     drop_cap = st.checkbox('Add a drop cap at the start of each chapter')
     drop_cap_lines = 3
@@ -292,7 +294,8 @@ if st.session_state['authenticated'] and not st.session_state['reset_mode']:
             # don't overwrite each other.
             html_pth = save_response(response, f'chapter_{idx+1}.html')
             modify_element(ele, html_pth)
-            apply_layout_options(html_pth, paragraph_indent, drop_cap, drop_cap_lines, drop_cap_font, font_style)
+            apply_layout_options(html_pth, paragraph_indent, drop_cap, drop_cap_lines, drop_cap_font, font_style,
+                                 paragraph_spacing_em=paragraph_spacing)
             word_count = get_word_count(html_pth)
     
             main_pdf = f'out_{idx+1}.pdf'
